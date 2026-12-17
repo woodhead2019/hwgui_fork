@@ -14,6 +14,7 @@
 #define  FIRST_MDICHILD_ID     501
 #define  MAX_MDICHILD_WINDOWS   18
 #define  WM_NOTIFYICON         WM_USER+1000
+#define  WM_CONTEXTMENU             123
 #define  ID_NOTIFYICON           1
 #define SIZE_MINIMIZED           1
 
@@ -893,7 +894,7 @@ STATIC FUNCTION onNotifyIcon( oWnd, wParam, lParam )
          IF HB_ISBLOCK( oWnd:bNotify )
             Eval( oWnd:bNotify )
          ENDIF
-      ELSEIF lParam == WM_RBUTTONDOWN
+      ELSEIF lParam == WM_RBUTTONUP .OR. lParam == WM_CONTEXTMENU
          IF oWnd:oNotifyMenu != Nil
             ar := hwg_GetCursorPos()
             oWnd:oNotifyMenu:Show( oWnd, ar[1], ar[2] )

@@ -15,6 +15,11 @@
  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+2026-12-17 17:56 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/winapi/hwindow.prg
+    ! Open the tray context menu on right-button release and the modern
+      context-menu notification used by Windows notification areas.
+
 2026-12-17 18:25 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/cross/hgraph.prg
     ! Skip empty series before reading the first point in CalcMinMax().
