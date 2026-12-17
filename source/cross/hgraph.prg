@@ -77,6 +77,9 @@ METHOD CalcMinMax() CLASS HGraph
    ENDIF
    FOR i := 1 TO ::nGraphs
       nLen := Len( ::aValues[ i ] )
+      IF nLen == 0
+         LOOP
+      ENDIF
       l1 := ( Valtype(::aValues[ i,1 ] ) == "N" )
       IF ::nType == 1
          FOR j := 1 TO nLen

@@ -15,6 +15,10 @@
  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+2026-12-17 18:25 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/cross/hgraph.prg
+    ! Skip empty series before reading the first point in CalcMinMax().
+
 2026-12-17 18:10 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/cross/hgraph.prg
     ! Guard empty and zero-only chart data against zero axis scales so the
