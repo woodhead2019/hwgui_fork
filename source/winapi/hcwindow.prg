@@ -488,14 +488,17 @@ STATIC FUNCTION onCtlColor( oWnd, wParam, lParam )
 
 STATIC FUNCTION onDrawItem( oWnd, wParam, lParam )
 
+   LOCAL hControl := hwg_GetDrawItemHwnd( lParam )
    LOCAL oCtrl
 
-   wParam := hwg_PtrToUlong( wParam )
-   IF wParam != 0 .AND. ( oCtrl := oWnd:FindControl( wParam ) ) != NIL .AND. ;
-         oCtrl:bPaint != NIL
-      Eval( oCtrl:bPaint, oCtrl, lParam )
-      RETURN 1
+   HB_SYMBOL_UNUSED( wParam )
 
+   /* CtlID is not guaranteed to be unique for owner-draw controls. Resolve
+    * the object from DRAWITEMSTRUCT.hwndItem and dispatch its virtual method;
+    * HStatic needs this path to repaint transparent SAY controls reliably. */
+   IF !Empty( hControl ) .AND. ( oCtrl := oWnd:FindControl( , hControl ) ) != NIL
+      oCtrl:DrawFromLpDis( lParam )
+      RETURN 1
    ENDIF
 
    RETURN - 1

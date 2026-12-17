@@ -2,6 +2,14 @@
  * $Id$
  */
 
+2026-12-17 20:24 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/gtk4/hwindow.prg
+    ! Shut down the StatusNotifier item when its window is destroyed.
+  * source/gtk4/window.c
+    ! Set the Wayland application identity to SCI for desktop-file matching.
+  * source/winapi/hcwindow.prg
+    ! Resolve owner-draw controls by hwndItem and dispatch DrawFromLpDis().
+
 2026-12-17 20:08 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/winapi/hcontrol.prg
     ! Redraw the parent region before refreshing a transparent HStatic

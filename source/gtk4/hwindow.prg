@@ -100,6 +100,10 @@ STATIC FUNCTION onDestroy( oWnd )
       ENDIF
       oWnd:bDestroy := Nil
    ENDIF
+   IF oWnd:lTray
+      hwg_StatusNotifierExit()
+      oWnd:lTray := .F.
+   ENDIF
    IF __ObjHasMsg( oWnd, "HACCEL" ) .AND. oWnd:hAccel != Nil
       hwg_Destroyacceleratortable( oWnd:hAccel )
    ENDIF
