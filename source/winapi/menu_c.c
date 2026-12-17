@@ -1185,12 +1185,10 @@ HB_FUNC( HWG_TRACKMENU )
 
       PostMessage( hWnd, 0, 0, 0 );
 
-      /* CLEANUP: Free the owner-draw slots and the brush after the menu is closed.
-       *        This prevents the 512-item limit from being reached and memory leaks. */
-      if( hMenu && IsMenu( hMenu ) )
-      {
-            s_ReleaseMenuOD( hMenu ); /* Clears the font/icon cache for this menu */
-      }
+      /* Keep owner-draw metadata while the HMENU remains alive. Windows
+       * reuses the same context menu on the next popup; releasing its text
+       * here leaves MFT_OWNERDRAW items with no data to measure or paint.
+       * HWG_DESTROYMENU releases these slots when the menu is destroyed. */
 
       if( hDarkBrush )
       {

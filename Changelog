@@ -20,6 +20,11 @@
     ! Open the tray context menu on right-button release and the modern
       context-menu notification used by Windows notification areas.
 
+2026-12-17 18:20 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/winapi/menu_c.c
+    ! Keep owner-draw item text and font data until the menu is
+      destroyed so repeated tray-menu openings still render labels.
+
 2026-12-17 18:25 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/cross/hgraph.prg
     ! Skip empty series before reading the first point in CalcMinMax().
