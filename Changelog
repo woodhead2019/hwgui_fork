@@ -2,6 +2,11 @@
  * $Id$
  */
 
+2026-12-17 20:08 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/winapi/hcontrol.prg
+    ! Redraw the parent region before refreshing a transparent HStatic
+      caption, clearing stale text when the caption changes.
+
 /* Use this format for the entry headers:
    YYYY-MM-DD HH:MM UTC[-|+]hhmm Your Full Name <your_email@address>
    For example:

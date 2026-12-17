@@ -565,7 +565,8 @@ METHOD SetText( c ) CLASS HStatic
 
    IF hwg_bitand( ::extStyle, WS_EX_TRANSPARENT ) != 0
 
-      /* Refresh schedules both the background and label as needed. */
+      /* Refresh schedules the parent background and the label together,
+       * avoiding separate synchronous paints that make the SAY flicker. */
       ::Refresh()
 
    ELSEIF hwg_bitand( ::style, 0x1F ) == SS_OWNERDRAW
@@ -592,8 +593,17 @@ METHOD Refresh() CLASS HStatic
          hwg_Invalidaterect( ::oParent:handle, .F., ::nLeft, ::nTop, ::nLeft + ::nWidth, ::nTop + ::nHeight )
          hwg_Invalidaterect( ::handle, .F. )
       ELSE
-         /* Native STATIC controls repaint their own text without erasing. */
-         hwg_Invalidaterect( ::handle, .F. )
+         /* Transparent labels do not own their background. Redraw the parent's
+          * label-sized region with erase enabled before painting its children,
+          * so old glyphs disappear when SetText() changes the caption. */
+         IF ::oParent != NIL .AND. !Empty( ::oParent:handle )
+            hwg_Redrawwindow( ::oParent:handle, ;
+               RDW_INVALIDATE + RDW_ERASE + RDW_UPDATENOW + RDW_ALLCHILDREN, ;
+               ::nLeft, ::nTop, ::nWidth, ::nHeight )
+         ELSE
+            hwg_Redrawwindow( ::handle, ;
+               RDW_ERASE + RDW_INVALIDATE + RDW_UPDATENOW )
+         ENDIF
       ENDIF
    ELSE
       ::Super:Refresh()
