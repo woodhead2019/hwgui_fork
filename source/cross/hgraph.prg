@@ -119,6 +119,19 @@ METHOD CalcMinMax() CLASS HGraph
       ENDIF
    NEXT
 
+   /* Keep zero-only or empty series from producing a zero scale in Paint(). */
+   IF ::xmax == ::xmin
+      ::xmax := ::xmin + 1
+   ENDIF
+   IF ::ymax == ::ymin
+      IF ::ymin == 0
+         ::ymax := 1
+      ELSE
+         ::ymin -= Max( Abs( ::ymin ) * 0.05, 1 )
+         ::ymax += Max( Abs( ::ymax ) * 0.05, 1 )
+      ENDIF
+   ENDIF
+
    RETURN Nil
 
 METHOD Paint() CLASS HGraph
@@ -189,6 +202,9 @@ METHOD Paint() CLASS HGraph
             hwg_Selectobject( hDC, ::aPens[i]:handle )
          ENDIF
          nLen := Len( ::aValues[ i ] )
+         IF nLen == 0
+            LOOP
+         ENDIF
          l1 := ( Valtype(::aValues[ i,1 ] ) == "N" )
          IF ::nType == 1
             FOR j := 2 TO nLen

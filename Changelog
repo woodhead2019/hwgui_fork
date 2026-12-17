@@ -15,6 +15,11 @@
  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+2026-12-17 18:10 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/cross/hgraph.prg
+    ! Guard empty and zero-only chart data against zero axis scales so the
+      graph remains paintable before traffic starts.
+
 2026-12-17 00:50 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/gtk4/hwindow.prg
     ! Honor NOSHOW for GTK4 main windows so applications can start hidden
