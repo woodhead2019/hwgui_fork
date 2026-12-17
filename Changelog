@@ -2,6 +2,11 @@
  * $Id$
  */
 
+2026-12-17 20:25 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/gtk4/window.c
+    ! Preserve the executable-derived application identity so each HWGUI
+      application uses its own name for Wayland desktop-file matching.
+
 2026-12-17 20:24 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/gtk4/hwindow.prg
     ! Shut down the StatusNotifier item when its window is destroyed.
