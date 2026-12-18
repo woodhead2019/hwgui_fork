@@ -15,6 +15,11 @@
  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+2026-12-17 21:52 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * source/gtk4/hwindow.prg
+    + Accept an optional StatusNotifier icon name so applications can replace
+      the generic network-server icon with a suitable application icon.
+
 2026-12-17 20:24 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/gtk4/hwindow.prg
     ! Shut down the StatusNotifier item when its window is destroyed.

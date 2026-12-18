@@ -264,7 +264,7 @@ CLASS HMainWindow INHERIT HWindow
       cAppName, oBmp, cHelp, nHelpId, bColor, nExclude )
    METHOD Activate( lShow, lMaximize, lMinimize, lCentered, bActivate )
    METHOD onEvent( msg, wParam, lParam )
-   METHOD InitTray( oNotifyIcon, bNotify, oNotifyMenu, cTooltip )
+   METHOD InitTray( oNotifyIcon, bNotify, oNotifyMenu, cTooltip, cIconName )
    METHOD DEICONIFY()
    METHOD ICONIFY()
 
@@ -368,7 +368,7 @@ METHOD onEvent( msg, wParam, lParam )  CLASS HMainWindow
 
    RETURN 0
 
-METHOD InitTray( oNotifyIcon, bNotify, oNotifyMenu, cTooltip ) CLASS HMainWindow
+METHOD InitTray( oNotifyIcon, bNotify, oNotifyMenu, cTooltip, cIconName ) CLASS HMainWindow
 
    ::oNotifyIcon := oNotifyIcon
    ::bNotify := bNotify
@@ -376,7 +376,10 @@ METHOD InitTray( oNotifyIcon, bNotify, oNotifyMenu, cTooltip ) CLASS HMainWindow
    IF cTooltip == Nil
       cTooltip := ::title
    ENDIF
-   ::lTray := hwg_StatusNotifierInit( ::handle, ::title, "network-server", cTooltip, bNotify )
+   IF Empty( cIconName )
+      cIconName := "network-server"
+   ENDIF
+   ::lTray := hwg_StatusNotifierInit( ::handle, ::title, cIconName, cTooltip, bNotify )
 
    RETURN ::lTray
 
