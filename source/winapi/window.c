@@ -264,16 +264,21 @@ HB_FUNC( HWG_PROCESSMESSAGE )
       MSG msg;
       BOOL lMdi = ( HB_ISNIL( 1 ) ) ? 0 : hb_parl( 1 );
       int nSleep = ( HB_ISNIL( 2 ) ) ? 1 : hb_parni( 2 );
+      BOOL lMessage = PeekMessage( &msg, NULL, 0, 0, PM_REMOVE );
 
-      if( PeekMessage( &msg, NULL, 0, 0, PM_REMOVE ) )
+      if( !lMessage && nSleep > 0 )
       {
-            ProcessMessage( msg, 0, lMdi );
-            hb_retl( 1 );
+            /* Wake on input or timeout, without delaying queued messages. */
+            MsgWaitForMultipleObjectsEx( 0, NULL, ( DWORD ) nSleep,
+                                         QS_ALLINPUT,
+                                         MWMO_INPUTAVAILABLE | MWMO_ALERTABLE );
+            lMessage = PeekMessage( &msg, NULL, 0, 0, PM_REMOVE );
       }
-      else
-            hb_retl( 0 );
 
-      SleepEx( nSleep, TRUE );
+      if( lMessage )
+            ProcessMessage( msg, 0, lMdi );
+
+      hb_retl( lMessage );
 }
 
 /* 22/09/2005 - <maurilio.longo@libero.it>
