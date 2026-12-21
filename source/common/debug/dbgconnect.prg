@@ -2,6 +2,8 @@
  * $Id$
  */
 
+// TVI-MOD 2026-09-10 rev.1  Parse "view stacksel n" wire command into CMD_STACKSEL
+
 /*
  * HWGUI - Harbour Win32 GUI library source code:
  * The Debugger
@@ -81,6 +83,7 @@
 #define CMD_REC                20
 #define CMD_OBJECT             21
 #define CMD_ARRAY              22
+#define CMD_STACKSEL           23
 
 #ifdef __XHARBOUR__
 #xtranslate HB_AT([<n,...>]) =>  AT(<n>)
@@ -281,7 +284,6 @@ Local n, cmd, arr
    IF !lDebugRun ; Return CMD_GO; ENDIF
 
    DO WHILE .T.
-
       IF !Empty( arr := hwg_dbg_Read() )
          IF ( n := Val( arr[1] ) ) > nId1 .AND. arr[Len(arr)] == "!"
             nId1 := n
@@ -332,6 +334,9 @@ Local n, cmd, arr
                ELSEIF arr[3] == "local"
                   p1 := arr[4]
                   Return CMD_LOCAL
+               ELSEIF arr[3] == "stacksel"
+                  p1 := Val( arr[4] )
+                  Return CMD_STACKSEL
                ELSEIF arr[3] == "priv"
                   p1 := arr[4]
                   Return CMD_PRIVATE
@@ -473,6 +478,11 @@ Local cRes := "", i := 1, nLen := Len( stroka )
       i += 2
    ENDDO
 Return cRes
+
+// function cv(uVal)
+
+// return hb_valtostr(uVal)
+
 
 EXIT PROCEDURE hwg_dbg_exit
 

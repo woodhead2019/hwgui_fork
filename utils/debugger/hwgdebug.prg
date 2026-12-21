@@ -2,6 +2,8 @@
  * $Id$
  */
 
+// TVI-MOD 2026-12-21 rev.20  SetPath() honours its cName arg; tab paths stored fully qualified
+
 /*
  * HWGUI - Harbour Win32 GUI library source code:
  * The GUI Debugger
@@ -58,7 +60,9 @@
 #include "hwgui.ch"
 #include "hxml.ch"
 #include "fileio.ch"
+#include "hbsocket.ch"
 
+#define VERNO   "Version 0.84 TVI-rev.20 "
 #define MODE_INPUT      1
 #define MODE_INIT       2
 #define MODE_WAIT_ANS   3
@@ -143,10 +147,14 @@ STATIC cTextLocate, nLineLocate
 STATIC oTimer, oSayState, oEditExpr, oBtnExp, oMainFont
 STATIC oBrwRes
 STATIC oStackDlg, oVarsDlg, oWatchDlg, oAreasDlg
+STATIC oBPListDlg
 STATIC oInspectDlg
+STATIC nAppWnd:=0
 STATIC cInspectVar
+// Open inspector windows: { oDlg, nCmd, cName } per entry
+STATIC aInspectors := {}
 STATIC lViewCmd := .T.
-STATIC oTabMain, nTabsMax := 5
+STATIC oTabMain, nTabsMax := 10
 STATIC cPaths := ";"
 
 STATIC aBP := {}
@@ -154,12 +162,26 @@ STATIC aWatches := {}
 STATIC aExpr := {}
 STATIC nCurrLine := 0
 STATIC nMode, nAnsType, cPrgBP
+STATIC nLineBP := 0, lDelBP := .F.
 STATIC aBPLoad, nBPLoad
 STATIC lAnimate := .F. , nAnimate := 3
 
 STATIC nExitMode := 1
 STATIC nVerProto := 0
 STATIC cMsgNotSupp := "Command isn't supported"
+
+// Settings restore state - populated by ReadIni(), consumed by ApplyRestoredSettings()
+STATIC nRestoreX := 0, nRestoreY := 0, nRestoreW := 0, nRestoreH := 0
+STATIC lRestoreStack := .F., lRestoreVars := .F., lRestoreWatches := .F.
+STATIC nRestoreStackX := 0, nRestoreStackY := 0, nRestoreStackW := 0, nRestoreStackH := 0
+STATIC nRestoreVarsX  := 0, nRestoreVarsY  := 0, nRestoreVarsW  := 0, nRestoreVarsH  := 0
+STATIC nRestoreWatchX := 0, nRestoreWatchY := 0, nRestoreWatchW := 0, nRestoreWatchH := 0
+STATIC nRestoreActiveTab := 0
+STATIC aRestoreTabs := {}, aRestoreWatches := {}
+STATIC lRestoreDone := .F.
+STATIC nRestoreStep := 0
+// Full-path tracking for open tabs (parallel to oTabMain:aControls indices)
+STATIC aTabFullPaths := {}
 
 #ifdef __HCEDIT__
 #define P_X                  1
@@ -202,12 +224,12 @@ FUNCTION Main( ... )
 #ifndef __PLATFORM__WINDOWS
       oMainFont := HFont():Add( "Sans", 0, 12, 400, 4, , , , , .T. )
 #else
-      PREPARE FONT oMainFont NAME "Georgia" WIDTH 0 HEIGHT - 15 CHARSET 4
+      PREPARE FONT oMainFont NAME "Georgia" WIDTH 0 HEIGHT - 13 CHARSET 4
 #endif
    ENDIF
 
-   INIT WINDOW oMainW MAIN TITLE "Debugger" ;
-      AT 200, 0 SIZE 600, 544                  ;
+   INIT WINDOW oMainW MAIN TITLE "Debugger "+VERNO ;
+      AT 0, 0 SIZE 720, 544                  ;
       FONT oMainFont                         ;
       ON EXIT { || ExitDbg() }
 
@@ -217,7 +239,7 @@ FUNCTION Main( ... )
    SEPARATOR
    MENUITEM "Open source file" + Chr( 9 ) + "Ctrl+O" ACTION OpenPrg() ACCELERATOR FCONTROL, Asc( "O" )
    SEPARATOR
-   MENUITEM "Close source file" ACTION oTabMain:DeletePage( oTabMain:GetActivePage() )
+   MENUITEM "Close source file" ACTION ( oTabMain:DeletePage( oTabMain:GetActivePage() ), RefreshTabMarkers() )
    IF lModeIde
       DO( hb_hrbGetFunsym( hHrbProj, "proj_menu_save" ) )
    ENDIF
@@ -255,7 +277,7 @@ FUNCTION Main( ... )
    MENUITEM "&Step" + Chr( 9 ) + "F8" ACTION DoCommand( CMD_STEP ) ACCELERATOR 0, VK_F8
    MENUITEM "To &cursor" + Chr( 9 ) + "F7" ACTION DoCommand( CMD_TOCURS ) ACCELERATOR 0, VK_F7
    MENUITEM "&Trace" + Chr( 9 ) + "F10" ACTION DoCommand( CMD_TRACE ) ACCELERATOR 0, VK_F10
-   MENUITEM "&Next Routine" + Chr( 9 ) + "Ctrl+F5" ACTION DoCommand( CMD_NEXTR ) ACCELERATOR FCONTROL, VK_F5
+   MENUITEM "Step &out" + Chr( 9 ) + "Shift-F11" ACTION DoCommand( CMD_NEXTR ) ACCELERATOR FSHIFT, VK_F11
    SEPARATOR
    MENUITEM "&Animate" ACTION Animate()
    SEPARATOR
@@ -274,28 +296,29 @@ FUNCTION Main( ... )
    SEPARATOR
    MENUITEM "Save &breakpoints" ACTION SaveBreaks()
    MENUITEM "&Load breakpoints" ACTION LoadBreaks()
+   MENUITEM "Lis&t breakpoints" ACTION ListBreakPoints()
    ENDMENU
    MENU TITLE "&?"
     MENUITEM "&About" ACTION About()
    ENDMENU
    ENDMENU
 
-   @ 0, 0 TAB oTabMain ITEMS {} SIZE 600, 436 ON SIZE { |o, x, y|o:Move( , , x, y - 108 ) }
-   oTabMain:bChange2 := { |o, n|iif( Len( o:aControls ) >= n, hwg_setfocus( o:acontrols[n]:handle ), .T. ) }
+   @ 0, 0 TAB oTabMain ITEMS {} SIZE 720, 436 ON SIZE { |o, x, y|o:Move( , , x, y - 108 ) }
+   oTabMain:bChange2 := { |o, n|( RefreshTabMarkers( n ), iif( Len( o:aControls ) >= n, hwg_setfocus( o:acontrols[n]:handle ), .T. ) ) }
    CreateTextCtrl()
 
    @ 4, 444 BROWSE oBrwRes ARRAY SIZE 592, 72 STYLE WS_BORDER + WS_VSCROLL ;
       ON SIZE { |o, x, y|o:Move( , y - 104, x - 8 ) }
 
    oBrwRes:aArray := {}
-   oBrwRes:AddColumn( HColumn():New( "",{ | v, o | (v), o:aArray[ o:nCurrent, 1 ] }, "C", 80, 0 ) )
+   oBrwRes:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",80,0 ) )
    oBrwRes:lDispHead := .F.
    oBrwRes:bcolor := CLR_LIGHT1
    oBrwRes:bcolorSel := oBrwRes:htbcolor := CLR_LGREEN
    oBrwRes:tcolorSel := oBrwRes:httcolor := 0
    oBrwRes:bEnter := { |o| iif( o:nCurrent > 0 .AND. o:nCurrent <= o:nRecords, oEditExpr:value := o:aArray[o:nCurrent,2], .T. ) }
 
-   @ 4, 516 SAY oSayState CAPTION "" SIZE 80, 28 STYLE WS_BORDER + SS_CENTER ON SIZE { | o, x, y | (x), o:Move( , y - 32 ) }
+   @ 4, 516 SAY oSayState CAPTION "" SIZE 80, 28 STYLE WS_BORDER + SS_CENTER ON SIZE { |o, x, y|o:Move( , y - 32 ) }
    SET KEY 0, VK_RETURN TO KeyPress( VK_RETURN )
    SET KEY 0, VK_UP TO KeyPress( VK_UP )
    SET KEY 0, VK_DOWN TO KeyPress( VK_DOWN )
@@ -354,8 +377,14 @@ STATIC FUNCTION ReadHrb()
 
    RETURN Nil
 
+// Safe wrapper: returns "0" instead of NIL when an XML attribute is absent,
+// preventing BASE/1098 argument errors in Val() calls during ReadIni().
+STATIC FUNCTION GetAttr( oNode, cName )
+   LOCAL cVal := oNode:GetAttribute( cName )
+RETURN iif( cVal == Nil .OR. cVal == "", "0", cVal )
+
 STATIC FUNCTION ReadIni()
-   LOCAL oInit, i , cxmlfile
+   LOCAL oInit, oNode, i, j, cxmlfile
 
    cxmlfile := cIniPath + "hwgdebug.xml"
    IF FILE(cxmlfile)
@@ -377,6 +406,56 @@ STATIC FUNCTION ReadIni()
              nTabsMax := Val( oInit:aItems[i]:aItems[1] )
           ELSEIF oInit:aItems[i]:title == "hrbpath"
              cHrbPath := oInit:aItems[i]:aItems[1]
+
+          // --- NEW: main window geometry ---
+          ELSEIF oInit:aItems[i]:title == "mainwin"
+             oNode := oInit:aItems[i]
+             nRestoreX := Val( GetAttr( oNode, "x" ) )
+             nRestoreY := Val( GetAttr( oNode, "y" ) )
+             nRestoreW := Val( GetAttr( oNode, "w" ) )
+             nRestoreH := Val( GetAttr( oNode, "h" ) )
+
+          // --- NEW: panel visibility + geometry ---
+          ELSEIF oInit:aItems[i]:title == "panels"
+             oNode := oInit:aItems[i]
+             lRestoreStack   := ( GetAttr( oNode, "stack"   ) == "1" )
+             lRestoreVars    := ( GetAttr( oNode, "vars"    ) == "1" )
+             lRestoreWatches := ( GetAttr( oNode, "watches" ) == "1" )
+             nRestoreStackX  := Val( GetAttr( oNode, "stack_x" ) )
+             nRestoreStackY  := Val( GetAttr( oNode, "stack_y" ) )
+             nRestoreStackW  := Val( GetAttr( oNode, "stack_w" ) )
+             nRestoreStackH  := Val( GetAttr( oNode, "stack_h" ) )
+             nRestoreVarsX   := Val( GetAttr( oNode, "vars_x"  ) )
+             nRestoreVarsY   := Val( GetAttr( oNode, "vars_y"  ) )
+             nRestoreVarsW   := Val( GetAttr( oNode, "vars_w"  ) )
+             nRestoreVarsH   := Val( GetAttr( oNode, "vars_h"  ) )
+             nRestoreWatchX  := Val( GetAttr( oNode, "watch_x" ) )
+             nRestoreWatchY  := Val( GetAttr( oNode, "watch_y" ) )
+             nRestoreWatchW  := Val( GetAttr( oNode, "watch_w" ) )
+             nRestoreWatchH  := Val( GetAttr( oNode, "watch_h" ) )
+
+          // --- NEW: open tabs ---
+          ELSEIF oInit:aItems[i]:title == "tabs"
+             oNode := oInit:aItems[i]
+             nRestoreActiveTab := Val( GetAttr( oNode, "active" ) )
+             aRestoreTabs := {}
+             FOR j := 1 TO Len( oNode:aItems )
+                IF oNode:aItems[j]:title == "tab"
+                   AAdd( aRestoreTabs, { oNode:aItems[j]:GetAttribute( "file" ), ;
+                                         Val( GetAttr( oNode:aItems[j], "topline" ) ) } )
+                ENDIF
+             NEXT
+
+          // --- NEW: watch expressions ---
+          ELSEIF oInit:aItems[i]:title == "watches"
+             oNode := oInit:aItems[i]
+             aRestoreWatches := {}
+             FOR j := 1 TO Len( oNode:aItems )
+                IF oNode:aItems[j]:title == "watch"
+                   AAdd( aRestoreWatches, oNode:aItems[j]:GetAttribute( "expr" ) )
+                ENDIF
+             NEXT
+
           ENDIF
        NEXT
      ENDIF
@@ -389,7 +468,10 @@ STATIC FUNCTION ReadIni()
    RETURN Nil
 
 STATIC FUNCTION SaveIni()
-   LOCAL oInit, oNode
+   LOCAL oInit, oNode, oTabsNode, oWatchNode
+   LOCAL oMain := HWindow():GetMain()
+   LOCAL aWinRect, aAttr
+   LOCAL i, oText, nTopLine, nActive, n, cFull
 
    IF Empty( oIni ) .OR. Empty( oIni:aItems )
       oIni := HXMLDoc():New( "windows-1251" )
@@ -398,25 +480,124 @@ STATIC FUNCTION SaveIni()
       oInit := oIni:aItems[1]
    ENDIF
 
+   // --- existing: path ---
    IF !Empty( oNode := oInit:Find( "path" ) )
       oNode:aItems[1] := cPaths
    ELSE
       oInit:Add( HXMLNode():New( "path",,,cPaths ) )
    ENDIF
+
+   // --- existing: font ---
    IF !Empty( oNode := oInit:Find( "font" ) )
       oNode:aAttr := Font2Attr( oMainFont )
    ELSE
       oInit:Add( HXMLNode():New( "font", HBXML_TYPE_SINGLE, Font2Attr( oMainFont ) ) )
    ENDIF
+
+   // --- existing: maxtabs ---
    IF !Empty( oNode := oInit:Find( "maxtabs" ) )
       oNode:aItems[1] := LTrim( Str( nTabsMax ) )
    ELSE
-      oInit:Add( HXMLNode():New( "maxtabs",,,LTrim(Str(nTabsMax ) ) ) )
+      oInit:Add( HXMLNode():New( "maxtabs",,,LTrim(Str(nTabsMax)) ) )
    ENDIF
+
+   // --- NEW: main window geometry ---
+   // hwg_GetWindowRect returns {left, top, right, bottom} in screen coords
+   aWinRect := hwg_GetWindowRect( oMain:handle )
+   aAttr := { { "x", LTrim(Str(aWinRect[1])) }, ;
+               { "y", LTrim(Str(aWinRect[2])) }, ;
+               { "w", LTrim(Str(aWinRect[3] - aWinRect[1])) }, ;
+               { "h", LTrim(Str(aWinRect[4] - aWinRect[2])) } }
+   IF !Empty( oNode := oInit:Find( "mainwin" ) )
+      oNode:aAttr := aAttr
+   ELSE
+      oInit:Add( HXMLNode():New( "mainwin", HBXML_TYPE_SINGLE, aAttr ) )
+   ENDIF
+
+   // --- NEW: panel visibility + geometry ---
+   aAttr := {}
+   AAdd( aAttr, { "stack",   iif( !Empty(oStackDlg), "1", "0" ) } )
+   AAdd( aAttr, { "vars",    iif( !Empty(oVarsDlg),  "1", "0" ) } )
+   AAdd( aAttr, { "watches", iif( !Empty(oWatchDlg), "1", "0" ) } )
+   IF !Empty( oStackDlg )
+      aWinRect := hwg_GetWindowRect( oStackDlg:handle )
+      AAdd( aAttr, { "stack_x", LTrim(Str(aWinRect[1])) } )
+      AAdd( aAttr, { "stack_y", LTrim(Str(aWinRect[2])) } )
+      AAdd( aAttr, { "stack_w", LTrim(Str(aWinRect[3] - aWinRect[1])) } )
+      AAdd( aAttr, { "stack_h", LTrim(Str(aWinRect[4] - aWinRect[2])) } )
+   ENDIF
+   IF !Empty( oVarsDlg )
+      aWinRect := hwg_GetWindowRect( oVarsDlg:handle )
+      AAdd( aAttr, { "vars_x", LTrim(Str(aWinRect[1])) } )
+      AAdd( aAttr, { "vars_y", LTrim(Str(aWinRect[2])) } )
+      AAdd( aAttr, { "vars_w", LTrim(Str(aWinRect[3] - aWinRect[1])) } )
+      AAdd( aAttr, { "vars_h", LTrim(Str(aWinRect[4] - aWinRect[2])) } )
+   ENDIF
+   IF !Empty( oWatchDlg )
+      aWinRect := hwg_GetWindowRect( oWatchDlg:handle )
+      AAdd( aAttr, { "watch_x", LTrim(Str(aWinRect[1])) } )
+      AAdd( aAttr, { "watch_y", LTrim(Str(aWinRect[2])) } )
+      AAdd( aAttr, { "watch_w", LTrim(Str(aWinRect[3] - aWinRect[1])) } )
+      AAdd( aAttr, { "watch_h", LTrim(Str(aWinRect[4] - aWinRect[2])) } )
+   ENDIF
+   IF !Empty( oNode := oInit:Find( "panels" ) )
+      oNode:aAttr := aAttr
+   ELSE
+      oInit:Add( HXMLNode():New( "panels", HBXML_TYPE_SINGLE, aAttr ) )
+   ENDIF
+
+   // --- NEW: open tabs (remove old node, rebuild) ---
+   n := 0
+   DO WHILE .T.
+      n++
+      IF Empty( oNode := oInit:Find( "tabs", @n ) )
+         EXIT
+      ENDIF
+      ADel( oInit:aItems, n )
+      ASize( oInit:aItems, Len(oInit:aItems) - 1 )
+      n--
+   ENDDO
+   nActive := oTabMain:GetActivePage()
+   oTabsNode := HXMLNode():New( "tabs",, { { "active", LTrim(Str(nActive)) } } )
+   FOR i := 1 TO Len( oTabMain:aControls )
+      oText := oTabMain:aControls[i]
+      IF !Empty( oText:cargo )
+         // Use full path from our tracking array if available
+         cFull := iif( i <= Len(aTabFullPaths) .AND. !Empty(aTabFullPaths[i]), ;
+                       aTabFullPaths[i], oText:cargo )
+#ifdef __HCEDIT__
+         nTopLine := iif( !Empty(oText:nTopLine), oText:nTopLine, 1 )
+#else
+         nTopLine := Max( 1, oText:nCurrent - oText:rowPos + 1 )
+#endif
+         oTabsNode:Add( HXMLNode():New( "tab", HBXML_TYPE_SINGLE, ;
+            { { "file",    cFull }, ;
+              { "topline", LTrim(Str(nTopLine)) } } ) )
+      ENDIF
+   NEXT
+   oInit:Add( oTabsNode )
+
+   // --- NEW: watch expressions (remove old node, rebuild) ---
+   n := 0
+   DO WHILE .T.
+      n++
+      IF Empty( oNode := oInit:Find( "watches", @n ) )
+         EXIT
+      ENDIF
+      ADel( oInit:aItems, n )
+      ASize( oInit:aItems, Len(oInit:aItems) - 1 )
+      n--
+   ENDDO
+   oWatchNode := HXMLNode():New( "watches" )
+   FOR i := 1 TO Len( aWatches )
+      oWatchNode:Add( HXMLNode():New( "watch", HBXML_TYPE_SINGLE, ;
+         { { "expr", aWatches[i,1] } } ) )
+   NEXT
+   oInit:Add( oWatchNode )
 
    oIni:Save( cIniPath + "hwgdebug.xml" )
 
-   RETURN Nil
+RETURN Nil
 
 STATIC FUNCTION SaveBreaks()
    LOCAL oInit, oNode, n := 0, lFound := .F.
@@ -430,7 +611,6 @@ STATIC FUNCTION SaveBreaks()
    ELSE
       oInit := oIni:aItems[1]
    ENDIF
-
    DO WHILE .T.
       n ++
       IF Empty( oNode := oInit:Find( "app", @n ) )
@@ -472,7 +652,7 @@ STATIC FUNCTION LoadBreaks()
             IF oNode:aItems[n]:title == "brp"
                nLine := Val( oNode:aItems[n]:GetAttribute( "line" ) )
                cPrg := oNode:aItems[n]:GetAttribute( "prg" )
-               IF getBP( nLine, cPrg ) == 0
+               IF nLine > 0 .AND. getBP( nLine, cPrg ) == 0
                   AAdd( aBPLoad, { nLine, cPrg } )
                ENDIF
             ENDIF
@@ -565,7 +745,6 @@ STATIC FUNCTION dbgRead()
          ENDIF
       ENDIF
    ENDDO
-
    RETURN Nil
 
 STATIC FUNCTION Send( ... )
@@ -582,6 +761,13 @@ STATIC FUNCTION Send( ... )
 STATIC FUNCTION TimerProc()
    LOCAL n, arr, xTmp
    STATIC nLastSec := 0
+
+   // Staged settings restore: one step per timer tick, so each tab's page
+   // creation gets a full message-pump cycle before the next one starts.
+   IF !lRestoreDone
+      ApplyRestoredSettings()
+      RETURN Nil
+   ENDIF
 
    IF nMode != MODE_INPUT
       IF !Empty( arr := dbgRead() )
@@ -618,8 +804,18 @@ STATIC FUNCTION TimerProc()
                   ENDIF
                ELSEIF nAnsType == ANS_BRP
                   IF arr[2] == "err"
-                     oEditExpr:value := "-- BAD LINE --"
+                     IF lDelBP
+                        // The engine won't acknowledge a delete on a line it
+                        // considers invalid (ENDIF and the like).  It never
+                        // held that breakpoint, so drop it from our own list -
+                        // otherwise it can never be cleared.
+                        oEditExpr:value := "                "
+                        BPForget( cPrgBP, nLineBP )
+                     ELSE
+                        oEditExpr:value := "-- BAD LINE 1 --"
+                     ENDIF
                   ELSE
+                     oEditExpr:value := "                "
                      ToggleBreakPoint( arr[2], arr[3] )
                   ENDIF
                   IF !Empty( aBPLoad )
@@ -666,13 +862,15 @@ STATIC FUNCTION TimerProc()
                   ENDIF
                ENDIF
                SetMode( MODE_INPUT )
+               RefreshOpenPanels()   // drain next empty panel stage if any
             ENDIF
          ELSE
             IF Left( arr[1], 1 ) == "a" .AND. ( n := Val( SubStr(arr[1],2 ) ) ) > nId2
                nId2 := n
                IF arr[2] == "."
-                  oEditExpr:value := "-- BAD LINE --"
+                  oEditExpr:value := "-- BAD LINE 2 --"
                ELSE
+                  oEditExpr:value := "                "
                   IF !( cPrgName == arr[2] )
                      cPrgName := arr[2]
                      SetPath( cPaths, cPrgName )
@@ -713,9 +911,10 @@ STATIC FUNCTION TimerProc()
                         HDialog():aDialogs[n]:aControls[2]:Setcolor( 0, 255, .T. )
                      ENDIF
                   NEXT
-                  hwg_Setwindowtext( HWindow():GetMain():handle, "Debugger (" + arr[2] + ", line " + arr[3] + ")" )
+                  hwg_Setwindowtext( HWindow():GetMain():handle, "Debugger "+VERNO+" (" + arr[2] + ", line " + arr[3] + ")" )
                ENDIF
                SetMode( MODE_INPUT )
+               RefreshOpenPanels()
                nLastSec := Seconds()
             ENDIF
          ENDIF
@@ -730,6 +929,18 @@ STATIC FUNCTION TimerProc()
 STATIC FUNCTION SetMode( newMode )
    LOCAL aStates := { { "Input",16711680,CLR_LGREEN }, { "Init",16777215,CLR_DBLUE }, { "Wait",16777215,255 }, { "Run",16777215,0 } }
 
+   // A break has just arrived and we haven't stolen the foreground yet, so
+   // whatever is in front belongs to the application being debugged.  Remember
+   // it so CMD_GO can hand focus back.  Only on a real break (MODE_WAIT_BR) -
+   // MODE_WAIT_ANS transitions happen when we're already in front.
+#ifdef __PLATFORM__WINDOWS
+   IF newMode == MODE_INPUT .AND. nMode == MODE_WAIT_BR
+      nAppWnd := hwg_GetForeGroundWindow()
+      IF hwg_isPtrEq( nAppWnd, HWindow():GetMain():handle )
+         nAppWnd := 0
+      ENDIF
+   ENDIF
+#endif
    nMode := newMode
    hwg_Enablemenuitem( , MENU_RUN, ( newmode == MODE_INPUT ), .T. )
    hwg_Enablemenuitem( , MENU_VIEW, ( newmode == MODE_INPUT ), .T. )
@@ -764,8 +975,13 @@ STATIC FUNCTION DoCommand( nCmd, cDop, cDop2, cDop3 )
    IF nMode == MODE_INPUT
       lAnimate := .F.
       IF nCmd == CMD_GO
-         hwg_Setwindowtext( HWindow():GetMain():handle, "Debugger (" + cPrgName + ")" )
+         hwg_Setwindowtext( HWindow():GetMain():handle, "Debugger "+VERNO+" (" + cPrgName + ")" )
          Send( "cmd", "go" )
+#ifdef __PLATFORM__WINDOWS
+         IF !Empty( nAppWnd )
+            hwg_SetForeGroundWindow( nAppWnd )
+         ENDIF
+#endif
 
       ELSEIF nCmd == CMD_STEP
          Send( "cmd", "step" )
@@ -895,7 +1111,6 @@ STATIC FUNCTION DoCommand( nCmd, cDop, cDop2, cDop3 )
       hwg_EndWindow()
 
    ENDIF
-
    RETURN Nil
 
 STATIC FUNCTION SetPath( cRes, cName, lClear )
@@ -907,7 +1122,7 @@ STATIC FUNCTION SetPath( cRes, cName, lClear )
       IF !Empty( cName )
          FOR i := 1 TO Len( arr )
             cFull := arr[i] + ;
-               iif( Empty( arr[i] ) .OR. Right( arr[i],1 ) $ "\/", "", hb_OsPathSeparator() ) + cPrgName
+               iif( Empty( arr[i] ) .OR. Right( arr[i],1 ) $ "\/", "", hb_OsPathSeparator() ) + cName   // TVI-MOD rev.20  was cPrgName
             IF SetText( cFull, lClear )
                EXIT
             ENDIF
@@ -942,6 +1157,44 @@ FUNCTION GetTextObj( cName, nTab )
    ENDIF
 
    RETURN oText
+
+FUNCTION RefreshTabMarkers( nActive )
+   LOCAL i, cName
+
+   IF nActive == Nil
+      nActive := oTabMain:GetActivePage()
+   ENDIF
+
+   FOR i := 1 TO Len( oTabMain:aControls )
+      cName := iif( Empty( oTabMain:aControls[i]:cargo ), "Empty", oTabMain:aControls[i]:cargo )
+      hwg_SetTabName( oTabMain:handle, i, iif( i == nActive, "> ", "" ) + cName )
+   NEXT
+
+   RETURN Nil
+
+// TVI-MOD rev.18
+// Force a paint of whichever source page is currently active.
+// Needed when a break arrives for a .prg we have no tab for - a Harbour core
+// source such as harbinit.prg, or any file not reachable via cPaths.  Both
+// SetCurrLine() variants used to return without touching the display in that
+// case, so at the first break of a run the active page was never painted and
+// the source window came up blank until the user clicked another tab and back.
+STATIC FUNCTION RepaintActivePage()
+   LOCAL oText, nPage
+
+   IF Empty( oTabMain ) .OR. Empty( oTabMain:aControls )
+      RETURN Nil
+   ENDIF
+   nPage := oTabMain:GetActivePage()
+   IF nPage > 0 .AND. nPage <= Len( oTabMain:aControls )
+      oText := oTabMain:aControls[ nPage ]
+      IF !Empty( oText )
+         hwg_Invalidaterect( oText:handle, 1 )
+         oText:Refresh()
+      ENDIF
+   ENDIF
+
+   RETURN Nil
 
 #ifdef __HCEDIT__
 
@@ -1021,6 +1274,8 @@ STATIC FUNCTION SetCurrLine( nLine, cName )
       IF !Empty( oText )
          oText:lReadOnly := .T.
       ENDIF
+      // Register any watch expressions restored from saved settings
+      RegisterRestoredWatches()
    ENDIF
 
    IF !Empty( oText )
@@ -1030,6 +1285,10 @@ STATIC FUNCTION SetCurrLine( nLine, cName )
       ELSE
          oText:Refresh()
       ENDIF
+   ELSE
+      // TVI-MOD rev.18  Stop is in a source with no open tab - repaint
+      // the active page anyway, or it stays blank.  See RepaintActivePage().
+      RepaintActivePage()
    ENDIF
 
    RETURN Nil
@@ -1049,6 +1308,17 @@ STATIC FUNCTION SetText( cName, lClear )
          EXIT
       ENDIF
    NEXT
+   // TVI-MOD rev.19
+   // Do NOT fall through to the slot allocation below for a file we cannot
+   // read.  When no slot is free that code calls CreateTextCtrl(), whose
+   // BEGIN PAGE / END PAGE hides the active page and resets HTab:nActive to
+   // 1 (see StartPage()/EndPage() in htab.prg).  With page 1 already hidden,
+   // every page ends up hidden and the source window goes blank until the
+   // user clicks another tab and back.  A break in a .prg that is not on
+   // cPaths - harbinit.prg at __HBVMINIT, for one - does exactly that.
+   IF Empty( oText ) .AND. !File( cName )
+      RETURN .F.
+   ENDIF
    IF Empty( oText )
       IF Len( oTabMain:aControls ) < nTabsMax
          oText := CreateTextCtrl()
@@ -1070,11 +1340,24 @@ STATIC FUNCTION SetText( cName, lClear )
       NEXT
       oText:lReadOnly := lDebugging
       hwg_SetTabName( oTabMain:handle, nTab, oText:cargo := CutPath( cName ) )
+      // Track full path for this tab slot
+      DO WHILE Len( aTabFullPaths ) < nTab
+         AAdd( aTabFullPaths, "" )
+      ENDDO
+      // TVI-MOD rev.20  Qualify before storing.  SetPath() searches an empty
+      // path element as a bare name, which resolves against the process
+      // working directory; storing it unqualified meant SaveIni() wrote a
+      // relative <tab file=...> that only restores if the next session runs
+      // from that same directory.  hb_PathJoin() leaves an absolute cName be.
+      aTabFullPaths[nTab] := hb_PathNormalize( hb_PathJoin( hb_cwd(), cName ) )
       RETURN .T.
    ELSEIF !Empty( lClear )
       oText:SetText( "" )
       oText:cargo := ""
       hwg_SetTabName( oTabMain:handle, nTab, "Empty" )
+      IF nTab <= Len( aTabFullPaths )
+         aTabFullPaths[nTab] := ""
+      ENDIF
    ENDIF
 
    RETURN .F.
@@ -1090,11 +1373,14 @@ STATIC FUNCTION GetTextArr()
    RETURN iif( Empty( oText ), Nil, oText:aText )
 
 STATIC FUNCTION GetCurrLine()
-   LOCAL oText := oTabMain:aControls[ oTabMain:GetActivePage() ]
+Local nLine,oText
 
-   RETURN iif( Empty( oText ), 0, oText:nLineF + oText:nLineC - 1 )
+oText := oTabMain:aControls[ oTabMain:GetActivePage() ]
 
-#else
+nLine:=Iif( Empty(oText), 0, oText:nLineF + oText:nLineC - 1 )
+return nLine
+
+#else __HCEDIT__ not defined
 
 STATIC FUNCTION CreateTextCtrl()
    LOCAL oText
@@ -1110,15 +1396,14 @@ STATIC FUNCTION CreateTextCtrl()
       ON SIZE { |o, x, y|o:Move( , , x - 20, y - 36 ) }
 #endif
    END PAGE of oTabMain
-
    oText:aArray := {}
 
-   oText:AddColumn( HColumn():New( "",{ |v,o| (v), iif(cPrgName == o:cargo,iif(o:nCurrent == nCurrLine,'>',iif(getBP(o:nCurrent ) != 0,'#',' ' ) ),' ' ) },"C",2,0 ) )
+   oText:AddColumn( HColumn():New( "",{ |v,o|Column1Data(v,o)},"C",2,0 ) )
    oText:aColumns[1]:oFont := oMainFont:SetFontStyle( .T. )
-   oText:aColumns[1]:bColorBlock := { ||iif( getBP( oText:nCurrent ) != 0, { 65535, 255, 16777215, 255 }, { oText:tColor, oText:bColor, oText:tColorSel, oText:bColorSel } ) }
+   oText:aColumns[1]:bColorBlock := { ||iif( getBP( oText:nCurrent,oText:Cargo ) != 0, { 65535, 255, 16777215, 255 }, { oText:tColor, oText:bColor, oText:tColorSel, oText:bColorSel } ) }
 
-   oText:AddColumn( HColumn():New( "",{ |v,o| (v), o:nCurrent },"N",5,0 ) )
-   oText:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent] },"C",80,0 ) )
+   oText:AddColumn( HColumn():New( "",{|v,o|o:nCurrent},"N",10,0 ) )
+   oText:AddColumn( HColumn():New( "",{ |v,o|StrTran( o:aArray[o:nCurrent], "&", "&&" ) },"C",80,0 ) )
 
    oText:bEnter := { ||AddBreakPoint() }
    oText:lDispHead := .F.
@@ -1126,6 +1411,23 @@ STATIC FUNCTION CreateTextCtrl()
    oText:tcolorSel := 0
 
    RETURN oText
+
+
+function Column1Data(v,o)
+
+if cPrgName == o:cargo
+   if o:nCurrent == nCurrLine
+      return '>'
+   else
+      if getBP(o:nCurrent,o:cargo ) != 0
+         return '#'
+      else
+         return ' '
+      endif
+   endif
+endif
+return ' '
+
 
 STATIC FUNCTION SetCurrLine( nLine, cName )
    LOCAL nLine1, nTab, oText := GetTextObj( cName, @nTab )
@@ -1136,11 +1438,14 @@ STATIC FUNCTION SetCurrLine( nLine, cName )
       ENDIF
       hwg_Enablemenuitem( , MENU_INIT, .F. , .T. )
       lDebugging := .T.
+      // Register any watch expressions restored from saved settings
+      RegisterRestoredWatches()
    ENDIF
 
    IF !Empty( oText ) .AND. !Empty( oText:aArray )
       IF !Empty( nLine )
          oTabMain:SetTab( nTab )
+         RefreshTabMarkers( nTab )
          nLine1 := oText:nCurrent - oText:rowPos + 1
          oText:nCurrent := nLine
          IF nLine < nLine1 .OR. nLine > nLine1 + oText:rowCount - 1
@@ -1152,6 +1457,10 @@ STATIC FUNCTION SetCurrLine( nLine, cName )
          hwg_VScrollPos( oText, 0, .F. )
       ENDIF
       oText:Refresh()
+   ELSE
+      // TVI-MOD rev.18  Stop is in a source with no open tab - repaint
+      // the active page anyway, or it stays blank.  See RepaintActivePage().
+      RepaintActivePage()
    ENDIF
 
    RETURN Nil
@@ -1172,6 +1481,17 @@ STATIC FUNCTION SetText( cName, lClear )
          EXIT
       ENDIF
    NEXT
+   // TVI-MOD rev.19
+   // Do NOT fall through to the slot allocation below for a file we cannot
+   // read.  When no slot is free that code calls CreateTextCtrl(), whose
+   // BEGIN PAGE / END PAGE hides the active page and resets HTab:nActive to
+   // 1 (see StartPage()/EndPage() in htab.prg).  With page 1 already hidden,
+   // every page ends up hidden and the source window goes blank until the
+   // user clicks another tab and back.  A break in a .prg that is not on
+   // cPaths - harbinit.prg at __HBVMINIT, for one - does exactly that.
+   IF Empty( oText ) .AND. !File( cName )
+      RETURN .F.
+   ENDIF
    IF Empty( oText )
       IF Len( oTabMain:aControls ) < nTabsMax
          oText := CreateTextCtrl()
@@ -1195,16 +1515,31 @@ STATIC FUNCTION SetText( cName, lClear )
       NEXT
       hwg_SetTabName( oTabMain:handle, nTab, oText:cargo := CutPath( cName ) )
       oTabMain:SetTab( nTab )
+      RefreshTabMarkers( nTab )
       hwg_Invalidaterect( oText:handle, 1 )
       oText:Refresh()
+      // Track full path for this tab slot
+      DO WHILE Len( aTabFullPaths ) < nTab
+         AAdd( aTabFullPaths, "" )
+      ENDDO
+      // TVI-MOD rev.20  Qualify before storing.  SetPath() searches an empty
+      // path element as a bare name, which resolves against the process
+      // working directory; storing it unqualified meant SaveIni() wrote a
+      // relative <tab file=...> that only restores if the next session runs
+      // from that same directory.  hb_PathJoin() leaves an absolute cName be.
+      aTabFullPaths[nTab] := hb_PathNormalize( hb_PathJoin( hb_cwd(), cName ) )
       RETURN .T.
    ELSEIF !Empty( lClear )
       oText:aArray := {}
       oText:cargo := ""
       hwg_SetTabName( oTabMain:handle, nTab, "Empty" )
       oTabMain:SetTab( nTab )
+      RefreshTabMarkers( nTab )
       hwg_Invalidaterect( oText:handle, 1 )
       oText:Refresh()
+      IF nTab <= Len( aTabFullPaths )
+         aTabFullPaths[nTab] := ""
+      ENDIF
    ENDIF
 
    RETURN .F.
@@ -1225,10 +1560,11 @@ STATIC FUNCTION GetTextArr()
    RETURN iif( Empty( oText ), Nil, oText:aArray )
 
 STATIC FUNCTION GetCurrLine()
+Local nLine,oText
 
-   LOCAL oText := oTabMain:aControls[ oTabMain:GetActivePage() ]
-
-   RETURN iif( Empty( oText ), 0, oText:nCurrent )
+oText := oTabMain:aControls[ oTabMain:GetActivePage() ]
+nLine:=Iif( Empty(oText), 0, oText:nCurrent )
+return nLine
 
 #endif
 
@@ -1331,34 +1667,165 @@ STATIC FUNCTION Animate()
    RETURN Nil
 
 STATIC FUNCTION getBP( nLine, cPrg )
+local nRslt
 
    cPrg := Lower( iif( cPrg == Nil, cPrgName, cPrg ) )
+   nRslt:=Ascan( aBP, { |a|a[1] == nLine .AND. Lower( a[2] ) == cPrg })
+   RETURN nRslt
 
-   RETURN Ascan( aBP, { |a|a[1] == nLine .AND. Lower( a[2] ) == cPrg } )
 
 STATIC FUNCTION ToggleBreakPoint( cAns, cLine )
    LOCAL nLine := Val( cLine ), i
 
    IF cAns == "line"
-      FOR i := 1 TO Len( aBP )
-         IF aBP[i,1] == 0
-            aBP[i,1] := nLine
-            EXIT
-         ENDIF
-      NEXT
-      IF i > Len( aBP )
-         AAdd( aBP, { nLine, cPrgBP } )
-      ENDIF
+//    rev.16: tombstone reuse retired.  It assigned aBP[i,1] := nLine into a
+//    zeroed slot but left aBP[i,2] holding the *previous* occupant's file
+//    name, so a reused slot reported the wrong source.  aBP is compacted on
+//    delete now, so zero slots never occur.
+//      FOR i := 1 TO Len( aBP )
+//         IF aBP[i,1] == 0
+//            aBP[i,1] := nLine
+//            EXIT
+//         ENDIF
+//      NEXT
+//      IF i > Len( aBP )
+//         AAdd( aBP, { nLine, cPrgBP } )
+//      ENDIF
+      AAdd( aBP, { nLine, cPrgBP } )
    ELSE
       IF ( i := getBP( nLine, cPrgBP ) ) == 0
          hwg_MsgInfo( "Error deleting BP line " + cLine )
       ELSE
-         aBP[i,1] := 0
+//       rev.16: was aBP[i,1] := 0 (tombstone)
+         ADel( aBP, i )
+         ASize( aBP, Len( aBP ) - 1 )
       ENDIF
    ENDIF
    SetCurrLine()
+   BPListFill()
+   RETURN Nil
+
+// Rebuild the breakpoint list browse from aBP, skipping tombstones
+// (ToggleBreakPoint zeroes aBP[n,1] on delete rather than removing the entry).
+STATIC FUNCTION BPListFill()
+   LOCAL oBrw, i, arr := {}
+
+   IF Empty( oBPListDlg )
+      RETURN Nil
+   ENDIF
+   FOR i := 1 TO Len( aBP )
+      IF aBP[i,1] != 0
+         AAdd( arr, { aBP[i,2], LTrim( Str( aBP[i,1] ) ) } )
+      ENDIF
+   NEXT
+   ASort( arr,,, { |a,b| Lower( a[1] ) + Str( Val( a[2] ), 8 ) < ;
+                         Lower( b[1] ) + Str( Val( b[2] ), 8 ) } )
+   oBrw := oBPListDlg:aControls[1]
+   oBrw:aArray   := arr
+   oBrw:nRecords := Len( arr )
+   IF oBrw:nCurrent > Len( arr )
+      oBrw:nCurrent := Max( 1, Len( arr ) )
+   ENDIF
+   oBrw:Refresh()
 
    RETURN Nil
+
+
+// Remove a breakpoint from the GUI's own list outright, without involving the
+// engine.  Used when the engine rejects a delete because it never held the
+// breakpoint - the two lists are already out of step, and this resyncs ours.
+STATIC FUNCTION BPForget( cPrg, nLine )
+   LOCAL n := getBP( nLine, cPrg )
+
+   IF n != 0
+      ADel( aBP, n )
+      ASize( aBP, Len( aBP ) - 1 )
+   ENDIF
+   BPListFill()
+   SetCurrLine()      // repaint the source gutter; no navigation
+
+   RETURN Nil
+
+
+STATIC FUNCTION ListBreakPoints()
+   LOCAL oBrw
+   LOCAL bGoto := { |o|
+      LOCAL cPrg, nLine
+
+      IF !Empty( o:aArray )
+         cPrg  := o:aArray[o:nCurrent,1]
+         nLine := Val( o:aArray[o:nCurrent,2] )
+         IF Empty( GetTextObj( CutPath( cPrg ) ) )
+            SetPath( cPaths, cPrg, .T. )
+         ENDIF
+         SetCurrLine( nLine, cPrg )
+      ENDIF
+
+      RETURN .T.
+   }
+
+   IF !Empty( oBPListDlg )
+      BPListFill()
+#ifdef __PLATFORM__WINDOWS
+      hwg_SetForeGroundWindow( oBPListDlg:handle )
+#endif
+      RETURN Nil
+   ENDIF
+
+   INIT DIALOG oBPListDlg TITLE "Breakpoints" AT 40, 40 SIZE 440, 320 ;
+      FONT HWindow():GetMain():oFont ON EXIT { || oBPListDlg := Nil, .T. }
+
+   @ 0, 0 BROWSE oBrw ARRAY OF oBPListDlg    ;
+      SIZE 440, 260                       ;
+      FONT HWindow():GetMain():oFont     ;
+      STYLE WS_VSCROLL                   ;
+      ON SIZE ANCHOR_TOPABS + ANCHOR_LEFTABS + ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
+
+   oBrw:aArray := {}
+   oBrw:AddColumn( HColumn():New( "N",      { |v,o|o:nCurrent },             "N", 4,0 ) )
+   oBrw:AddColumn( HColumn():New( "Source", { |v,o|o:aArray[o:nCurrent,1] }, "C",24,0 ) )
+   oBrw:AddColumn( HColumn():New( "Line",   { |v,o|o:aArray[o:nCurrent,2] }, "C", 8,0 ) )
+
+   oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
+   oBrw:tcolorSel := oBrw:httcolor := 0
+   oBrw:bEnter := bGoto
+
+   @  20, 276 BUTTON "Go to"   ON CLICK { || Eval( bGoto, oBrw ) } SIZE 90, 28 ON SIZE ANCHOR_BOTTOMABS
+   @ 120, 276 BUTTON "Delete"  ON CLICK { || BPListDel( oBrw ) }   SIZE 90, 28 ON SIZE ANCHOR_BOTTOMABS
+   @ 220, 276 BUTTON "Refresh" ON CLICK { || BPListFill() }        SIZE 90, 28 ON SIZE ANCHOR_BOTTOMABS
+   @ 330, 276 BUTTON "Close"   ON CLICK { || oBPListDlg:Close() }  SIZE 90, 28 ON SIZE ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
+
+   ACTIVATE DIALOG oBPListDlg NOMODAL
+
+   BPListFill()
+
+   RETURN Nil
+
+
+STATIC FUNCTION BPListDel( oBrw )
+   LOCAL cPrg, nLine
+
+   IF Empty( oBrw:aArray )
+      RETURN Nil
+   ENDIF
+   cPrg  := oBrw:aArray[oBrw:nCurrent,1]
+   nLine := Val( oBrw:aArray[oBrw:nCurrent,2] )
+
+   // Not stopped, or no connection: nothing to tell the engine, just drop it
+   IF nMode != MODE_INPUT .OR. handl1 == - 1
+      BPForget( cPrg, nLine )
+      RETURN Nil
+   ENDIF
+
+   lDelBP   := .T.
+   cPrgBP   := cPrg
+   nLineBP  := nLine
+   nAnsType := ANS_BRP
+   Send( "brp", "del", cPrg, LTrim( Str( nLine ) ) )
+   SetMode( MODE_WAIT_ANS )
+
+   RETURN Nil
+
 
 STATIC FUNCTION AddBreakPoint( cPrg, nLine )
    LOCAL oText
@@ -1373,21 +1840,23 @@ STATIC FUNCTION AddBreakPoint( cPrg, nLine )
    IF nLine == Nil
       nLine := GetCurrLine()
    ENDIF
-   IF !Empty( oText := oTabMain:aControls[oTabMain:GetActivePage()] ) .AND. ;
-         !Empty( oText:cargo )
+   oText := oTabMain:aControls[oTabMain:GetActivePage()]
+   IF !Empty( oText ) .AND. !Empty( oText:cargo )
 
       IF cPrg == Nil
          cPrg := oText:cargo
       ENDIF
 
-      IF getBP( nLine, cPrg ) == 0
-         Send( "brp", "add", cPrg, LTrim( Str(nLine ) ) )
-      ELSE
+      lDelBP  := ( getBP( nLine, cPrg ) != 0 )
+      cPrgBP  := cPrg
+      nLineBP := nLine
+      IF lDelBP
          Send( "brp", "del", cPrg, LTrim( Str(nLine ) ) )
+      ELSE
+         Send( "brp", "add", cPrg, LTrim( Str(nLine ) ) )
       ENDIF
       IF nMode != MODE_WAIT_ANS
          nAnsType := ANS_BRP
-         cPrgBP := cPrg
          SetMode( MODE_WAIT_ANS )
       ENDIF
    ENDIF
@@ -1489,6 +1958,11 @@ STATIC FUNCTION StackToggle()
       SetPath( cPaths, o:aArray[o:nCurrent,1], .T. )
    ENDIF
    SetCurrLine( Val( o:aArray[o:nCurrent,3] ), o:aArray[o:nCurrent,1] )
+   IF !Empty( oVarsDlg )
+      Send( "view", "stacksel", LTrim( Str( o:nCurrent ) ) )
+      nAnsType := ANS_LOCAL
+      SetMode( MODE_WAIT_ANS )
+   ENDIF
 
    RETURN .T.
 
@@ -1517,9 +1991,10 @@ STATIC FUNCTION StackToggle()
          ON SIZE { |o, x, y|o:Move( 0, 0, x, y ) }
 
       oBrw:aArray := {}
-      oBrw:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",16,0 ) )
-      oBrw:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",16,0 ) )
-      oBrw:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",8,0 ) )
+      oBrw:AddColumn( HColumn():New( "",{ |v,o|o:nCurrent },"N",4,0 ) )
+      oBrw:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",16,0 ) )
+      oBrw:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,2] },"C",24,0 ) )
+      oBrw:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,3] },"C",6,0 ) )
 
       oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
       oBrw:tcolorSel := oBrw:httcolor := 0
@@ -1565,7 +2040,6 @@ STATIC FUNCTION VarsToggle()
 
    }
    LOCAL bTbChange := { |o, n|
-   (o)
    IF lDebugging
       IF n == 1
          DoCommand( CMD_LOCAL, "on" )
@@ -1605,9 +2079,9 @@ STATIC FUNCTION VarsToggle()
          ON SIZE { |o, x, y|o:Move( , , x - 16, y - 38 ) }
 
       oBrwL:aArray := {}
-      oBrwL:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",16,0 ) )
-      oBrwL:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",2,0 ) )
-      oBrwL:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",60,0 ) )
+      oBrwL:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",16,0 ) )
+      oBrwL:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,2] },"C",2,0 ) )
+      oBrwL:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,3] },"C",60,0 ) )
 
       oBrwL:bcolorSel := oBrwL:htbcolor := CLR_LGREEN
       oBrwL:tcolorSel := oBrwL:httcolor := 0
@@ -1624,9 +2098,9 @@ STATIC FUNCTION VarsToggle()
          ON SIZE { |o, x, y|o:Move( , , x - 16, y - 38 ) }
 
       oBrwR:aArray := {}
-      oBrwR:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",16,0 ) )
-      oBrwR:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",2,0 ) )
-      oBrwR:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",60,0 ) )
+      oBrwR:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",16,0 ) )
+      oBrwR:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,2] },"C",2,0 ) )
+      oBrwR:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,3] },"C",60,0 ) )
 
       oBrwR:bcolorSel := oBrwR:htbcolor := CLR_LGREEN
       oBrwR:tcolorSel := oBrwR:httcolor := 0
@@ -1643,9 +2117,9 @@ STATIC FUNCTION VarsToggle()
          ON SIZE { |o, x, y|o:Move( , , x - 16, y - 38 ) }
 
       oBrwU:aArray := {}
-      oBrwU:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",16,0 ) )
-      oBrwU:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",2,0 ) )
-      oBrwU:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",60,0 ) )
+      oBrwU:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",16,0 ) )
+      oBrwU:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,2] },"C",2,0 ) )
+      oBrwU:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,3] },"C",60,0 ) )
 
       oBrwU:bcolorSel := oBrwU:htbcolor := CLR_LGREEN
       oBrwU:tcolorSel := oBrwU:httcolor := 0
@@ -1662,9 +2136,9 @@ STATIC FUNCTION VarsToggle()
          ON SIZE { |o, x, y|o:Move( , , x - 16, y - 38 ) }
 
       oBrwS:aArray := {}
-      oBrwS:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",16,0 ) )
-      oBrwS:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",2,0 ) )
-      oBrwS:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",60,0 ) )
+      oBrwS:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",16,0 ) )
+      oBrwS:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,2] },"C",2,0 ) )
+      oBrwS:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,3] },"C",60,0 ) )
 
       oBrwS:bcolorSel := oBrwS:htbcolor := CLR_LGREEN
       oBrwS:tcolorSel := oBrwS:httcolor := 0
@@ -1748,8 +2222,8 @@ STATIC FUNCTION WatchesToggle()
          ON SIZE { |o, x, y|o:Move( 0, 0, x, y ) }
 
       oBrw:aArray := aWatches
-      oBrw:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",16,0 ) )
-      oBrw:AddColumn( HColumn():New( "",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",60,0 ) )
+      oBrw:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,1] },"C",16,0 ) )
+      oBrw:AddColumn( HColumn():New( "",{ |v,o|o:aArray[o:nCurrent,2] },"C",60,0 ) )
 
       oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
       oBrw:tcolorSel := oBrw:httcolor := 0
@@ -1840,14 +2314,14 @@ STATIC FUNCTION InspectAreas()
       ON SIZE ANCHOR_TOPABS + ANCHOR_LEFTABS + ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
 
    oBrw:aArray := {}
-   oBrw:AddColumn( HColumn():New( "",{ |v,o| (v), iif(Left(o:aArray[o:nCurrent,1],1 ) == "*","*","" ) },"C",1,0 ) )
-   oBrw:AddColumn( HColumn():New( "Alias",{ |v,o| (v), iif(Left(o:aArray[o:nCurrent,1],1 ) == "*",SubStr(o:aArray[o:nCurrent,1],2 ),o:aArray[o:nCurrent,1] ) },"C",10,0 ) )
-   oBrw:AddColumn( HColumn():New( "Records",{ |v,o| (v), o:aArray[o:nCurrent,4] },"C",10,0 ) )
-   oBrw:AddColumn( HColumn():New( "Current",{ |v,o| (v), o:aArray[o:nCurrent,5] },"C",10,0 ) )
-   oBrw:AddColumn( HColumn():New( "Bof",{ |v,o| (v), o:aArray[o:nCurrent,6] },"C",5,0 ) )
-   oBrw:AddColumn( HColumn():New( "Eof",{ |v,o| (v), o:aArray[o:nCurrent,7] },"C",5,0 ) )
-   oBrw:AddColumn( HColumn():New( "Fou",{ |v,o| (v), o:aArray[o:nCurrent,8] },"C",5,0 ) )
-   oBrw:AddColumn( HColumn():New( "Del",{ |v,o| (v), o:aArray[o:nCurrent,9] },"C",5,0 ) )
+   oBrw:AddColumn( HColumn():New( "",{ |v,o|iif(Left(o:aArray[o:nCurrent,1],1 ) == "*","*","" ) },"C",1,0 ) )
+   oBrw:AddColumn( HColumn():New( "Alias",{ |v,o|iif(Left(o:aArray[o:nCurrent,1],1 ) == "*",SubStr(o:aArray[o:nCurrent,1],2 ),o:aArray[o:nCurrent,1] ) },"C",10,0 ) )
+   oBrw:AddColumn( HColumn():New( "Records",{ |v,o|o:aArray[o:nCurrent,4] },"C",10,0 ) )
+   oBrw:AddColumn( HColumn():New( "Current",{ |v,o|o:aArray[o:nCurrent,5] },"C",10,0 ) )
+   oBrw:AddColumn( HColumn():New( "Bof",{ |v,o|o:aArray[o:nCurrent,6] },"C",5,0 ) )
+   oBrw:AddColumn( HColumn():New( "Eof",{ |v,o|o:aArray[o:nCurrent,7] },"C",5,0 ) )
+   oBrw:AddColumn( HColumn():New( "Fou",{ |v,o|o:aArray[o:nCurrent,8] },"C",5,0 ) )
+   oBrw:AddColumn( HColumn():New( "Del",{ |v,o|o:aArray[o:nCurrent,9] },"C",5,0 ) )
 
    oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
    oBrw:tcolorSel := oBrw:httcolor := 0
@@ -1891,7 +2365,7 @@ STATIC FUNCTION InspectRec( cAlias )
    ENDIF
 
    INIT DIALOG oDlg TITLE cAlias AT 30, 30 SIZE 480, 400 ;
-      FONT HWindow():GetMain():oFont
+      FONT HWindow():GetMain():oFont ON EXIT { || InspectorDel( oDlg ) }
 
    @ 0, 0 BROWSE oBrw ARRAY OF oDlg          ;
       SIZE 480, 340                       ;
@@ -1900,10 +2374,10 @@ STATIC FUNCTION InspectRec( cAlias )
       ON SIZE ANCHOR_TOPABS + ANCHOR_LEFTABS + ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
 
    oBrw:aArray := {}
-   oBrw:AddColumn( HColumn():New( "Name",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",14,0 ) )
-   oBrw:AddColumn( HColumn():New( "Type",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",2,0 ) )
-   oBrw:AddColumn( HColumn():New( "Len",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",6,0 ) )
-   oBrw:AddColumn( HColumn():New( "Value",{ |v,o| (v), o:aArray[o:nCurrent,4] },"C",60,0 ) )
+   oBrw:AddColumn( HColumn():New( "Name",{ |v,o|o:aArray[o:nCurrent,1] },"C",14,0 ) )
+   oBrw:AddColumn( HColumn():New( "Type",{ |v,o|o:aArray[o:nCurrent,2] },"C",2,0 ) )
+   oBrw:AddColumn( HColumn():New( "Len",{ |v,o|o:aArray[o:nCurrent,3] },"C",6,0 ) )
+   oBrw:AddColumn( HColumn():New( "Value",{ |v,o|o:aArray[o:nCurrent,4] },"C",60,0 ) )
 
    oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
    oBrw:tcolorSel := oBrw:httcolor := 0
@@ -1914,6 +2388,7 @@ STATIC FUNCTION InspectRec( cAlias )
    ACTIVATE DIALOG oDlg NOMODAL
 
    oInspectDlg := oDlg
+   InspectorAdd( oDlg, CMD_REC, cAlias )
    DoCommand( CMD_REC, cAlias )
 
    RETURN Nil
@@ -1939,9 +2414,9 @@ STATIC FUNCTION InspectInd( cInd )
       ON SIZE ANCHOR_TOPABS + ANCHOR_LEFTABS + ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
 
    oBrw:aArray := arr
-   oBrw:AddColumn( HColumn():New( "Num",{ |v,o| (v), o:nCurrent },"N",3,0 ) )
-   oBrw:AddColumn( HColumn():New( "Name",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",10,0 ) )
-   oBrw:AddColumn( HColumn():New( "Key",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",80,0 ) )
+   oBrw:AddColumn( HColumn():New( "Num",{ |v,o|o:nCurrent },"N",3,0 ) )
+   oBrw:AddColumn( HColumn():New( "Name",{ |v,o|o:aArray[o:nCurrent,1] },"C",10,0 ) )
+   oBrw:AddColumn( HColumn():New( "Key",{ |v,o|o:aArray[o:nCurrent,2] },"C",80,0 ) )
 
    oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
    oBrw:tcolorSel := oBrw:httcolor := 0
@@ -1973,9 +2448,11 @@ STATIC FUNCTION ShowRec( arr, n )
 
 STATIC FUNCTION InspectObject( cObjName )
    LOCAL oDlg, oBrw
+   // Typeahead search state - closed over by bKeyDown block
+   LOCAL cTypeahead := "", nTypeaheadTick := 0
 
    INIT DIALOG oDlg TITLE "Object inspector (" + cObjName + ")" AT 30, 30 SIZE 480, 400 ;
-      FONT HWindow():GetMain():oFont
+      FONT HWindow():GetMain():oFont ON EXIT { || InspectorDel( oDlg ) }
 
    @ 0, 0 BROWSE oBrw ARRAY OF oDlg          ;
       SIZE 480, 340                       ;
@@ -1984,13 +2461,45 @@ STATIC FUNCTION InspectObject( cObjName )
       ON SIZE ANCHOR_TOPABS + ANCHOR_LEFTABS + ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
 
    oBrw:aArray := {}
-   oBrw:AddColumn( HColumn():New( "Name",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",12,0 ) )
-   oBrw:AddColumn( HColumn():New( "Type",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",2,0 ) )
-   oBrw:AddColumn( HColumn():New( "Value",{ |v,o| (v), o:aArray[o:nCurrent,3] },"C",60,0 ) )
+   oBrw:AddColumn( HColumn():New( "Name",{|v,o|o:aArray[o:nCurrent,1]},"C",18,0 ) )
+   oBrw:AddColumn( HColumn():New( "Type",{ |v,o|o:aArray[o:nCurrent,2] },"C",2,0 ) )
+   oBrw:AddColumn( HColumn():New( "Value",{ |v,o|o:aArray[o:nCurrent,3] },"C",60,0 ) )
 
    oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
    oBrw:tcolorSel := oBrw:httcolor := 0
    oBrw:bEnter := { ||ViewVar( oBrw:aArray[oBrw:nCurrent], cObjName ) }
+
+   // Typeahead: accumulate printable keystrokes; reset after ~1.5s idle.
+   // Backspace (key 8) trims the buffer.  Any match jumps the highlight bar.
+   oBrw:bKeyDown := { |o, nKey|
+      LOCAL i, cLow
+      IF nKey == 8    // VK_BACK / Backspace
+         cTypeahead := Left( cTypeahead, Max( 0, Len(cTypeahead) - 1 ) )
+         nTypeaheadTick := Seconds()
+      ELSEIF nKey >= 32 .AND. nKey <= 126    // printable ASCII only
+         IF Seconds() - nTypeaheadTick > 1.5
+            cTypeahead := ""               // stale - start fresh
+         ENDIF
+         cTypeahead += Lower( Chr(nKey) )
+         nTypeaheadTick := Seconds()
+      ELSE
+         RETURN .F.                        // not handled - let browse process it
+      ENDIF
+      IF !Empty( cTypeahead ) .AND. !Empty( o:aArray )
+         cLow := cTypeahead
+         FOR i := 1 TO Len( o:aArray )
+            IF Left( Lower( o:aArray[i,1] ), Len(cLow) ) == cLow
+               o:nCurrent := i
+               o:rowPos   := Min( i, Int( o:rowCount / 2 ) + 1 )
+               IF o:rowPos > i ; o:rowPos := i ; ENDIF
+               hwg_VScrollPos( o, 0, .F. )
+               o:Refresh()
+               EXIT
+            ENDIF
+         NEXT
+      ENDIF
+      RETURN .T.                           // handled - suppress default processing
+   }
 
    @ 45, 360 BUTTON "Refresh" ON CLICK { || oInspectDlg := oDlg, DoCommand( CMD_OBJECT, cObjName ) } SIZE 100, 28 ON SIZE ANCHOR_BOTTOMABS
    @ 335, 360 BUTTON "Close" ON CLICK { || oDlg:Close() } SIZE 100, 28 ON SIZE ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
@@ -1998,22 +2507,42 @@ STATIC FUNCTION InspectObject( cObjName )
    ACTIVATE DIALOG oDlg NOMODAL
 
    oInspectDlg := oDlg
+   InspectorAdd( oDlg, CMD_OBJECT, cObjName )
    DoCommand( CMD_OBJECT, cObjName )
 
    RETURN Nil
 
 STATIC FUNCTION ShowObject( arr, n )
-   LOCAL oBrw, arr1, i, j, nLen := Val( arr[n] )
+   LOCAL oBrw, arr1, arrData, arrMeth, i, j, nLen := Val( arr[n] )
 
    IF !Empty( oInspectDlg )
       oBrw := oInspectDlg:aControls[1]
+
+      // Decode all rows from the wire packet
       arr1 := Array( nLen, 3 )
       FOR i := 1 TO nLen
          FOR j := 1 TO 3
             arr1[i,j] := Hex2Str( arr[ ++n ] )
          NEXT
       NEXT
-      oBrw:aArray := arr1
+
+      // Split into data items (Value column != "Method") and methods,
+      // sort the data section alphabetically by name, then recombine.
+      arrData := {}
+      arrMeth := {}
+      FOR i := 1 TO nLen
+         IF arr1[i,3] == "Method"
+            AAdd( arrMeth, arr1[i] )
+         ELSE
+            AAdd( arrData, arr1[i] )
+         ENDIF
+      NEXT
+      ASort( arrData,,, { |a,b| Lower(a[1]) < Lower(b[1]) } )
+
+      oBrw:aArray := {}
+      FOR i := 1 TO Len( arrData ) ; AAdd( oBrw:aArray, arrData[i] ) ; NEXT
+      FOR i := 1 TO Len( arrMeth ) ; AAdd( oBrw:aArray, arrMeth[i] ) ; NEXT
+
       oBrw:Refresh()
       oInspectDlg := Nil
    ENDIF
@@ -2077,7 +2606,7 @@ STATIC FUNCTION InspectArray( cArrName )
    }
 
    INIT DIALOG oDlg TITLE "Array inspector - " + cArrName AT 30, 30 SIZE 480, 400 ;
-      FONT HWindow():GetMain():oFont
+      FONT HWindow():GetMain():oFont ON EXIT { || InspectorDel( oDlg ) }
    oDlg:cargo := { "f", .F. }
 
    @ 0, 0 BROWSE oBrw ARRAY OF oDlg          ;
@@ -2088,9 +2617,9 @@ STATIC FUNCTION InspectArray( cArrName )
       ON SIZE ANCHOR_TOPABS + ANCHOR_LEFTABS + ANCHOR_RIGHTABS + ANCHOR_BOTTOMABS
 
    oBrw:aArray := {}
-   oBrw:AddColumn( HColumn():New( "Index",{ |v,o| (v), "[" + LTrim(Str(o:nCurrent ) ) + "]" },"C",12,0 ) )
-   oBrw:AddColumn( HColumn():New( "Type",{ |v,o| (v), o:aArray[o:nCurrent,1] },"C",2,0 ) )
-   oBrw:AddColumn( HColumn():New( "Value",{ |v,o| (v), o:aArray[o:nCurrent,2] },"C",60,0 ) )
+   oBrw:AddColumn( HColumn():New( "Index",{ |v,o|"[" + LTrim(Str(o:nCurrent ) ) + "]" },"C",12,0 ) )
+   oBrw:AddColumn( HColumn():New( "Type",{ |v,o|o:aArray[o:nCurrent,1] },"C",2,0 ) )
+   oBrw:AddColumn( HColumn():New( "Value",{ |v,o|o:aArray[o:nCurrent,2] },"C",60,0 ) )
 
    oBrw:bcolorSel := oBrw:htbcolor := CLR_LGREEN
    oBrw:tcolorSel := oBrw:httcolor := 0
@@ -2104,6 +2633,7 @@ STATIC FUNCTION InspectArray( cArrName )
    ACTIVATE DIALOG oDlg NOMODAL
 
    oInspectDlg := oDlg
+   InspectorAdd( oDlg, CMD_ARRAY, cArrName )
    DoCommand( CMD_ARRAY, cArrName, "1", LTrim( Str(ARR_LEN ) ) )
 
    RETURN Nil
@@ -2321,6 +2851,262 @@ STATIC FUNCTION Hex2Str( stroka )
 
    RETURN cRes
 
+// =============================================================================
+// Panel refresh and settings restore helpers
+// =============================================================================
+
+// Called after every breakpoint arrival.  Re-subscribes any open panels that
+// have no data yet (e.g. restored from settings before the pipe was live) and
+// requests an immediate one-shot fill for each.
+// Because DoCommand() can only issue one async request at a time (it sets
+// MODE_WAIT_ANS), we queue requests into a small static work-list and drain
+// one per call.  This function is called again after each answer arrives via
+// the SetMode(MODE_INPUT) path, so the list drains over successive timer ticks
+// within the same break stop.
+STATIC FUNCTION RefreshOpenPanels()
+   STATIC lSubscribed := .F.
+   STATIC nRefreshStage := 0
+   LOCAL oBrwS, oBrwV, oBrwW, nVarsTab, i
+
+   // Re-send subscriptions on the very first break after a restore, so the
+   // in-process side starts piggybacking data on all subsequent breaks too.
+   IF !lSubscribed
+      lSubscribed := .T.
+      nRefreshStage := 0
+      IF !Empty( oStackDlg )
+         Send( "view", "stack", "on" )
+      ENDIF
+      IF !Empty( oVarsDlg )
+         Send( "view", "local", "on" )
+      ENDIF
+      IF !Empty( oWatchDlg ) .AND. !Empty( aWatches )
+         Send( "view", "watch", "on" )
+      ENDIF
+   ENDIF
+
+   // Now do a one-shot data request for whichever panel is still empty,
+   // one stage per call so we don't fight MODE_WAIT_ANS.
+   IF nMode != MODE_INPUT
+      RETURN Nil
+   ENDIF
+
+   // Advance one stage per iteration, stopping as soon as a stage issues a
+   // request (DoCommand sets MODE_WAIT_ANS, and only one can be in flight).
+   // We're called again after each answer arrives, so the list drains across
+   // successive timer ticks within the same break.
+   DO WHILE .T.
+      DO CASE
+      CASE nRefreshStage == 0
+         nRefreshStage := 1
+         IF !Empty( oStackDlg )
+            oBrwS := oStackDlg:aControls[1]
+            IF Empty( oBrwS:aArray )
+               DoCommand( CMD_STACK, "on" )
+               RETURN Nil
+            ENDIF
+         ENDIF
+
+      CASE nRefreshStage == 1
+         nRefreshStage := 2
+         IF !Empty( oVarsDlg )
+            nVarsTab := oVarsDlg:aControls[1]:GetActivePage()
+            oBrwV    := oVarsDlg:aControls[1]:aControls[ Max( 1, nVarsTab ) ]
+            IF Empty( oBrwV:aArray )
+               DO CASE
+               CASE nVarsTab == 1 ; DoCommand( CMD_LOCAL,  "on" )
+               CASE nVarsTab == 2 ; DoCommand( CMD_PRIV,   "on" )
+               CASE nVarsTab == 3 ; DoCommand( CMD_PUBL,   "on" )
+               OTHERWISE          ; DoCommand( CMD_STATIC, "on" )
+               ENDCASE
+               RETURN Nil
+            ENDIF
+         ENDIF
+
+      CASE nRefreshStage == 2
+         nRefreshStage := 3
+         IF !Empty( oWatchDlg ) .AND. !Empty( aWatches )
+            oBrwW := oWatchDlg:aControls[1]
+            IF Len( oBrwW:aArray ) > 0 .AND. Empty( oBrwW:aArray[1,2] )
+               DoCommand( CMD_WATCH, "on" )
+               RETURN Nil
+            ENDIF
+         ENDIF
+
+      // Stages 3..2+N refresh inspector windows 1..N, unconditionally
+      CASE nRefreshStage - 2 <= Len( aInspectors )
+         i := nRefreshStage - 2
+         nRefreshStage ++
+         IF InspectorRefresh( i )
+            RETURN Nil
+         ENDIF
+
+      OTHERWISE
+         nRefreshStage := 0
+         EXIT
+      ENDCASE
+   ENDDO
+
+RETURN Nil
+
+STATIC FUNCTION InspectorAdd( oDlg, nCmd, cName )
+
+   AAdd( aInspectors, { oDlg, nCmd, cName } )
+
+   RETURN Nil
+
+
+STATIC FUNCTION InspectorDel( oDlg )
+   LOCAL n := AScan( aInspectors, ;
+      { |a| !Empty( a[1] ) .AND. hwg_isPtrEq( a[1]:handle, oDlg:handle ) } )
+
+   IF n > 0
+      ADel( aInspectors, n )
+      ASize( aInspectors, Len( aInspectors ) - 1 )
+   ENDIF
+
+   RETURN .T.      // ON EXIT must return .T. or the dialog won't close
+
+
+// Re-request data for inspector n.  Returns .T. if a request was issued
+// (caller must then stop and wait for the answer), .F. if nothing was sent.
+STATIC FUNCTION InspectorRefresh( n )
+   LOCAL aItem, oBrw, n1
+
+   IF n < 1 .OR. n > Len( aInspectors ) .OR. nVerProto <= 1
+      RETURN .F.
+   ENDIF
+   aItem := aInspectors[n]
+   IF Empty( aItem[1] ) .OR. Empty( aItem[1]:handle )
+      RETURN .F.
+   ENDIF
+
+   oInspectDlg := aItem[1]
+   DO CASE
+   CASE aItem[2] == CMD_OBJECT
+      DoCommand( CMD_OBJECT, aItem[3] )
+
+   CASE aItem[2] == CMD_REC
+      DoCommand( CMD_REC, aItem[3] )
+
+   CASE aItem[2] == CMD_ARRAY .AND. nVerProto > 2
+      // Re-fetch the slice currently on screen so the scroll position survives
+      oBrw := aItem[1]:aControls[1]
+      n1   := Max( 1, oBrw:nCurrent - oBrw:rowPos + 1 )
+      DoCommand( CMD_ARRAY, aItem[3], LTrim( Str( n1 ) ), LTrim( Str( ARR_LEN ) ) )
+
+   OTHERWISE
+      oInspectDlg := Nil
+      RETURN .F.
+   ENDCASE
+
+   RETURN .T.
+
+
+// Called once from the first TimerProc tick: restores main window geometry,
+// reopens saved tabs with their scroll positions, and reopens saved panels.
+STATIC FUNCTION ApplyRestoredSettings()
+   LOCAL oMain := HWindow():GetMain()
+   LOCAL j, oText, aTab
+
+   DO CASE
+
+   // ---- step 0: main window geometry ----
+   CASE nRestoreStep == 0
+      IF nRestoreW > 100 .AND. nRestoreH > 100
+         oMain:Move( nRestoreX, nRestoreY, nRestoreW, nRestoreH )
+      ENDIF
+      nRestoreStep := 1
+
+   // ---- steps 1..N: one source tab per tick ----
+   CASE nRestoreStep <= Len( aRestoreTabs )
+      aTab := aRestoreTabs[ nRestoreStep ]
+      nRestoreStep ++
+      IF File( aTab[1] ) .AND. SetText( aTab[1] )
+         // Locate the browse by name - don't trust the active page
+         oText := GetTextObj( CutPath( aTab[1] ) )
+         IF !Empty( oText ) .AND. aTab[2] > 1
+#ifdef __HCEDIT__
+            oText:GoTo( aTab[2] )
+#else
+            oText:nCurrent := aTab[2]
+            oText:rowPos   := 1
+            hwg_VScrollPos( oText, 0, .F. )
+            oText:Refresh()
+#endif
+         ENDIF
+      ENDIF
+   // ---- step N+1: active tab, panels, watches ----
+   CASE nRestoreStep == Len( aRestoreTabs ) + 1
+      nRestoreStep ++
+      IF nRestoreActiveTab > 0 .AND. nRestoreActiveTab <= Len( oTabMain:aControls )
+         oTabMain:SetTab( nRestoreActiveTab )
+      ENDIF
+      RefreshTabMarkers()
+
+      IF lRestoreStack
+         StackToggle()
+         IF !Empty( oStackDlg ) .AND. nRestoreStackW > 0
+            oStackDlg:Move( nRestoreStackX, nRestoreStackY, nRestoreStackW, nRestoreStackH )
+         ENDIF
+      ENDIF
+      IF lRestoreVars
+         VarsToggle()
+         IF !Empty( oVarsDlg ) .AND. nRestoreVarsW > 0
+            oVarsDlg:Move( nRestoreVarsX, nRestoreVarsY, nRestoreVarsW, nRestoreVarsH )
+         ENDIF
+      ENDIF
+      IF lRestoreWatches
+         WatchesToggle()
+         IF !Empty( oWatchDlg ) .AND. nRestoreWatchW > 0
+            oWatchDlg:Move( nRestoreWatchX, nRestoreWatchY, nRestoreWatchW, nRestoreWatchH )
+         ENDIF
+      ENDIF
+
+      FOR j := 1 TO Len( aRestoreWatches )
+         AAdd( aWatches, { aRestoreWatches[j], "" } )
+         IF !Empty( oWatchDlg )
+            oWatchDlg:aControls[1]:aArray   := aWatches
+            oWatchDlg:aControls[1]:nRecords := Len( aWatches )
+            oWatchDlg:aControls[1]:Refresh()
+         ENDIF
+      NEXT
+
+   // ---- final tick: force the active page to paint ----
+   // The tab relayout caused by RefreshTabMarkers() leaves the active page's
+   // browse stale.  SetTab() won't help - that page is already current, so no
+   // change notification fires and bChange2 never runs.  Do by hand what a
+   // manual tab click does.
+   OTHERWISE
+      oText := oTabMain:aControls[ oTabMain:GetActivePage() ]
+      IF !Empty( oText )
+         hwg_Invalidaterect( oText:handle, 1 )
+         oText:Refresh()
+         hwg_Setfocus( oText:handle )
+      ENDIF
+      lRestoreDone := .T.
+   ENDCASE
+RETURN Nil
+
+
+// Called once when lDebugging first becomes .T. (first debug break).
+// Registers any pre-populated watch entries with the in-process debug stub.
+STATIC FUNCTION RegisterRestoredWatches()
+   STATIC lDone := .F.
+   LOCAL i
+
+   IF lDone .OR. Empty( aRestoreWatches )
+      RETURN Nil
+   ENDIF
+   lDone := .T.
+   FOR i := 1 TO Len( aRestoreWatches )
+      DoCommand( CMD_WATCH, "add", Str2Hex( aRestoreWatches[i] ) )
+   NEXT
+   aRestoreWatches := {}   // consumed
+
+RETURN Nil
+
+// =============================================================================
+
 STATIC FUNCTION StopDebug()
 
    IF !Empty( oVarsDlg )
@@ -2335,6 +3121,7 @@ STATIC FUNCTION StopDebug()
    IF !Empty( oAreasDlg )
       oAreasDlg:Close()
    ENDIF
+   aInspectors := {}
 
    IF handl1 != - 1
       FClose( handl1 )
@@ -2364,3 +3151,18 @@ STATIC FUNCTION ExitDbg()
 
 * ===================== EOF of hwgdebug.prg ========================
 
+#pragma BEGINDUMP
+
+#if defined( HB_OS_WIN )
+
+#include <windows.h>
+#include "hbapi.h"
+
+HB_FUNC( HWG_GETFOREGROUNDWINDOW )
+{
+   hb_retnl( ( LONG ) GetForegroundWindow() );
+}
+
+#endif
+
+#pragma ENDDUMP

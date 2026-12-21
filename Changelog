@@ -15,6 +15,15 @@
  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+2026-12-21 16:04 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
+  * utils/debugger/hwgdebug.prg
+    + Integrate Ron Christie's debugger improvements for session restore,
+      source tabs, breakpoints, stack navigation and inspectors.
+    ! Correct source path selection and tab handling.
+  * source/common/debug/debugger.prg, source/common/debug/dbgconnect.prg
+    + Add CMD_STACKSEL so locals and statics follow the selected frame.
+    ! Validate the selected stack index before accessing the frame.
+
 2026-12-19 10:13 UTC-0300 Itamar Lins (itamarlins/at/gmail.com)
   * source/winapi/window.c
     ! Process queued messages without sleeping in HWG_PROCESSMESSAGE.

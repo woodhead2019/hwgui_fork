@@ -2,6 +2,8 @@
  * $Id$
  */
 
+// TVI-MOD 2026-09-10 rev.1  Add nSelStack + CMD_STACKSEL: Locals/Statics follow the selected stack frame
+
 /*
  * Harbour Project source code:
  * The Debugger
@@ -121,6 +123,7 @@
 #define CMD_REC                20
 #define CMD_OBJECT             21
 #define CMD_ARRAY              22
+#define CMD_STACKSEL           23
 
 #define VAR_MAX_LEN            72
 
@@ -157,6 +160,7 @@
 
 #xtranslate hb_ntos([<n,...>]) =>  Ltrim(Str((<n>)))
 #endif
+// #define RONSTEST
 
 PROCEDURE __dbgAltDEntry()
 
@@ -165,6 +169,9 @@ PROCEDURE __dbgAltDEntry()
       on first LINE with debugged info
     */
 
+   #ifdef RONSTEST
+   udplog("hwgui debugger here")
+   #endif
    __dbgInvokeDebug( Set( _SET_DEBUG ) )
 
    RETURN
@@ -175,6 +182,9 @@ PROCEDURE __dbgEntry( nMode, uParam1, uParam2, uParam3, uParam4, uParam5 )
 
    LOCAL lStartup
 
+   #ifdef RONSTEST
+//   udplog("hwgui __dbgentry here")
+   #endif
    DO CASE
    CASE nMode == HB_DBG_GETENTRY
 
@@ -214,6 +224,7 @@ CLASS HBDebugger
    VAR aCallStack        INIT {}    // stack of procedures with debug info
    VAR aProcStack        INIT {}    // stack of all procedures
    VAR nProcLevel                   // procedure level where the debugger is currently
+   VAR nSelStack          INIT 1    // stack row (1-based, into aProcStack) currently selected for Locals/Statics/etc
    VAR aModules          INIT {}    // array of modules with static and GLOBAL variables
    VAR nWatches          INIT 0
 
@@ -290,6 +301,10 @@ METHOD GetExprValue( xExpr, lValid ) CLASS HBDebugger
 
    bOldError := ErrorBlock( { |oErr|Break( oErr ) } )
    BEGIN SEQUENCE
+      if valtype(xExpr)="C"
+         xExpr:=alltrim(xExpr)
+      endif
+//      udplog("GetExprValue sees xExpr="+xExpr+procstack(8))
       xResult := __dbgGetExprValue( ::pInfo, xExpr, @lValid )
       IF ! lValid
          xResult := "Syntax error"
@@ -399,6 +414,26 @@ METHOD HandleEvent() CLASS HBDebugger
             hwg_dbg_Answer( "ok" )
          ENDIF
 
+      CASE nKey == CMD_STACKSEL
+         IF ValType( p1 ) != "N"
+            hwg_dbg_Answer( "err" )
+         ELSEIF p1 < 1 .OR. p1 > Len( ::aProcStack ) .OR. p1 != Int( p1 )
+            hwg_dbg_Answer( "err" )
+         ELSE
+            ::nSelStack := p1
+            IF ::lShowLocals
+               hwg_dbg_Answer( "valuelocal", SendLocal() )
+            ELSEIF ::lShowStatic
+               hwg_dbg_Answer( "valuestatic", SendStatic() )
+            ELSEIF ::lShowPrivate
+               hwg_dbg_Answer( "valuepriv", SendPrivate() )
+            ELSEIF ::lShowPublic
+               hwg_dbg_Answer( "valuepubl", SendPublic() )
+            ELSE
+               hwg_dbg_Answer( "ok" )
+            ENDIF
+         ENDIF
+
       CASE nKey == CMD_LOCAL
          IF p1 == "on"
             ::lShowLocals := .T.
@@ -465,6 +500,7 @@ METHOD HandleEvent() CLASS HBDebugger
          hwg_dbg_Answer( "valuearr", SendArray( p1,Val(p2 ),Val(p3 ) ) )
 
       CASE nKey == CMD_CALC
+         p1:=alltrim(p1)
          IF Left( p1, 1 ) == "?"
             p1 := LTrim( SubStr( p1, iif( Left(p1,2 ) == "??",3,2 ) ) )
          ENDIF
@@ -484,6 +520,7 @@ METHOD LoadCallStack() CLASS HBDebugger
    LOCAL nPos
 
    ::aProcStack := Array( ::nProcLevel )
+   ::nSelStack := 1
 
    nCurrLevel := __dbgProcLevel() - 1
    nDebugLevel := nCurrLevel - ::nProcLevel + 1
@@ -616,7 +653,7 @@ STATIC FUNCTION SendStack()
    RETURN arr
 
 STATIC FUNCTION SendLocal()
-   LOCAL aVars := t_oDebugger:aProcStack[1,CSTACK_LOCALS]
+   LOCAL aVars := t_oDebugger:aProcStack[ t_oDebugger:nSelStack,CSTACK_LOCALS ]
    LOCAL arr := Array( Len( aVars ) * 3 + 1 ), i, j := 1, xVal
 
    arr[1] := LTrim( Str( Len( aVars ) ) )
@@ -670,14 +707,14 @@ STATIC FUNCTION SendStatic()
    LOCAL aVars, nAll := 0
    LOCAL arr, i, j := 1, xVal
 
-   xVal := t_oDebugger:aProcStack[ 1,CSTACK_MODULE ]
+   xVal := t_oDebugger:aProcStack[ t_oDebugger:nSelStack,CSTACK_MODULE ]
    i := AScan( t_oDebugger:aModules, { |a| hb_FileMatch( a[MODULE_NAME], xVal ) } )
    IF i > 0
       aVars := t_oDebugger:aModules[ i,MODULE_STATICS ]
       nAll := Len( aVars )
    ENDIF
 
-   nAll += Len( t_oDebugger:aProcStack[1,CSTACK_STATICS] )
+   nAll += Len( t_oDebugger:aProcStack[ t_oDebugger:nSelStack,CSTACK_STATICS ] )
    arr := Array( nAll * 3 + 1 )
 
    arr[1] := LTrim( Str( nAll ) )
@@ -694,7 +731,7 @@ STATIC FUNCTION SendStatic()
       NEXT
    ENDIF
 
-   aVars := t_oDebugger:aProcStack[1,CSTACK_STATICS]
+   aVars := t_oDebugger:aProcStack[ t_oDebugger:nSelStack,CSTACK_STATICS ]
    FOR i := 1 TO Len( aVars )
       arr[++j] := aVars[ i,VAR_NAME ]
       xVal := __dbgVMVarSGet( aVarS[ i,VAR_LEVEL ], aVarS[ i,VAR_POS ] )
